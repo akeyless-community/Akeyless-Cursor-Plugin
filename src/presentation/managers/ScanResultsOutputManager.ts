@@ -93,18 +93,18 @@ export class ScanResultsOutputManager {
                         });
                     }
                     
-                    // Show truncated value
-                    const maxValueLength = 80;
-                    const truncatedValue = secret.value.length > maxValueLength 
-                        ? secret.value.substring(0, maxValueLength) + '...' 
-                        : secret.value;
-                    this.outputChannel.appendLine(`   ├─ Value: ${truncatedValue}`);
+                    // Mask detected secret values in persisted Output channel logs
+                    const maskedValue = this.maskSecretValue(secret.value);
+                    this.outputChannel.appendLine(`   ├─ Value: ${maskedValue}`);
                     
                     if (secret.context) {
-                        const maxContextLength = 100;
-                        const truncatedContext = secret.context.length > maxContextLength
-                            ? secret.context.substring(0, maxContextLength) + '...'
+                        const sanitizedContext = secret.value
+                            ? secret.context.split(secret.value).join(maskedValue)
                             : secret.context;
+                        const maxContextLength = 100;
+                        const truncatedContext = sanitizedContext.length > maxContextLength
+                            ? sanitizedContext.substring(0, maxContextLength) + '...'
+                            : sanitizedContext;
                         this.outputChannel.appendLine(`   └─ Context: ${truncatedContext}`);
                     } else {
                         this.outputChannel.appendLine(`   └─ Context: (none)`);
@@ -122,6 +122,16 @@ export class ScanResultsOutputManager {
 
         // Show the output channel
         this.outputChannel.show(true);
+    }
+
+    private maskSecretValue(value: string): string {
+        if (!value) {
+            return '****';
+        }
+        if (value.length <= 8) {
+            return '****';
+        }
+        return `${value.slice(0, 3)}****${value.slice(-2)} (length: ${value.length})`;
     }
 
     /**
