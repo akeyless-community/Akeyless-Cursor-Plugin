@@ -150,6 +150,61 @@ export function buildUpdateSecretCommands(akeylessPath: string, itemPath: string
     return [`${akeylessPath} update-secret-val --name "${pe}" --value "${ve}" --json`];
 }
 
+export function redactCliErrorMessage(message: string): string {
+    return message
+        .replace(/(--value|-v|--token|--access-key|--uid-token)\s+(?:"[^"]*"|'[^']*'|\S+)/gi, '$1 [REDACTED]')
+        .replace(/(--value|-v|--token|--access-key|--uid-token)=\S+/gi, '$1=[REDACTED]');
+}
+
+export async function execFirstSuccessfulArgs(
+    execArgs: (args: string[]) => Promise<ExecOut>,
+    argVariants: string[][],
+    operationLabel: string
+): Promise<ExecOut> {
+    let lastErr: Error | undefined;
+    for (const args of argVariants) {
+        try {
+            return await execArgs(args);
+        } catch (e) {
+            const rawErr = e instanceof Error ? e : new Error(String(e));
+            lastErr = new Error(redactCliErrorMessage(rawErr.message));
+            logger.info(`${operationLabel}: CLI variant failed, trying next if any (${lastErr.message.slice(0, 120)})`);
+        }
+    }
+    throw lastErr ?? new Error(`${operationLabel}: all CLI variants failed`);
+}
+
+export function buildGetSecretValueArgs(
+    itemPath: string,
+    opts?: GetSecretValueCliOpts
+): string[][] {
+    const args: string[] = ['get-secret-value'];
+    if (opts?.profile?.trim()) {
+        args.push('--profile', opts.profile.trim());
+    }
+    args.push('--name', itemPath);
+    if (opts?.itemAccessibility === 1) {
+        args.push('--accessibility', 'personal');
+    }
+    args.push('--json');
+    return [args];
+}
+
+export function buildCreateSecretArgs(itemPath: string, value: string): string[][] {
+    return [
+        ['create-secret', '--name', itemPath, '--value', value, '--type', 'generic', '--json'],
+        ['create-secret', '--name', itemPath, '--value', value, '--json'],
+    ];
+}
+
+export function buildUpdateSecretArgs(itemPath: string, value: string): string[][] {
+    return [['update-secret-val', '--name', itemPath, '--value', value, '--json']];
+}
+
+export function buildDeleteItemArgs(itemPath: string): string[][] {
+    return [['delete-item', '--name', itemPath, '--json']];
+}
+
 export function buildDeleteItemCommands(akeylessPath: string, itemPath: string): string[] {
     const e = escapeShellDoubleQuotedArg(itemPath);
     // `akeyless delete-item --help`: item is `-n, --name` only (no `--path` in current CLI)

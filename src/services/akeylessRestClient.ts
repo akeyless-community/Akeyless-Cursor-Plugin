@@ -11,6 +11,7 @@
  */
 
 import { logger } from '../utils/logger';
+import { validateProfileName } from '../utils/cliProfileGateway';
 import { promisify } from 'util';
 import { execFile } from 'child_process';
 import * as fs from 'fs';
@@ -21,21 +22,21 @@ const execFileAsync = promisify(execFile);
 
 const FETCH_TIMEOUT_MS = 35_000;
 const DEFAULT_VAULT_ENDPOINT = 'https://vault.akeyless.io';
+const SAFE_ACCESS_ID_RE = /^[A-Za-z0-9._-]+$/;
 
 /**
  * Derive the vault endpoint from an API endpoint.
  * api.akeyless.io → vault.akeyless.io, api.eu.akeyless.io → vault.eu.akeyless.io, etc.
  */
 function apiToVaultEndpoint(apiEndpoint: string): string {
-    try {
-        const u = new URL(apiEndpoint);
-        if (u.hostname.startsWith('api.')) {
-            u.hostname = 'vault.' + u.hostname.slice(4);
-        }
-        return u.origin;
-    } catch {
-        return DEFAULT_VAULT_ENDPOINT;
+    const u = new URL(apiEndpoint);
+    if (u.protocol !== 'https:') {
+        throw new Error(`Akeyless API endpoint must use HTTPS: ${apiEndpoint}`);
     }
+    if (u.hostname.startsWith('api.')) {
+        u.hostname = 'vault.' + u.hostname.slice(4);
+    }
+    return u.origin;
 }
 
 function timeoutSignal(ms: number): AbortSignal {
@@ -63,8 +64,17 @@ interface CachedCreds {
  * Returns undefined when the file is missing, unreadable, or expired.
  */
 function readCachedCreds(profile: string): CachedCreds | undefined {
-    const profileName = profile.trim() || 'default';
-    const profFile = path.join(os.homedir(), '.akeyless', 'profiles', `${profileName}.toml`);
+    let profileName: string;
+    try {
+        profileName = validateProfileName(profile);
+    } catch {
+        return undefined;
+    }
+    const profilesDir = path.resolve(os.homedir(), '.akeyless', 'profiles');
+    const profFile = path.resolve(profilesDir, `${profileName}.toml`);
+    if (!profFile.startsWith(profilesDir + path.sep)) {
+        return undefined;
+    }
     let accessId = '';
     try {
         const toml = fs.readFileSync(profFile, 'utf8');
@@ -73,11 +83,15 @@ function readCachedCreds(profile: string): CachedCreds | undefined {
     } catch {
         return undefined;
     }
-    if (!accessId) {
+    if (!accessId || !SAFE_ACCESS_ID_RE.test(accessId) || accessId.includes('..')) {
         return undefined;
     }
 
-    const credsFile = path.join(os.homedir(), '.akeyless', '.tmp_creds', `${profileName}-${accessId}`);
+    const tmpCredsDir = path.resolve(os.homedir(), '.akeyless', '.tmp_creds');
+    const credsFile = path.resolve(tmpCredsDir, `${profileName}-${accessId}`);
+    if (!credsFile.startsWith(tmpCredsDir + path.sep)) {
+        return undefined;
+    }
     try {
         const raw = fs.readFileSync(credsFile, 'utf8');
         const data = JSON.parse(raw);
@@ -185,6 +199,7 @@ async function vaultGetSecretAccessCreds(
     logger.info(`REST: GET ${url.pathname} for "${secretName}"`);
     const resp = await fetch(url.toString(), {
         method: 'GET',
+        redirect: 'error',
         headers: {
             'akeylessuam-accesscreds': token,
             'akeyless-product': 'apm',
@@ -213,6 +228,7 @@ async function vaultGetGwBasicInfo(
     logger.info(`REST: GET ${url.pathname}?customer_fragment_id=…`);
     const resp = await fetch(url.toString(), {
         method: 'GET',
+        redirect: 'error',
         headers: {
             'akeylessuam-accesscreds': token,
             'akeyless-product': 'apm',
@@ -230,8 +246,8 @@ async function vaultGetGwBasicInfo(
         throw new Error('get-gw-basic-info returned no gateway cluster_url');
     }
     const raw = data.gateways[0].cluster_url.trim().replace(/\/+$/, '');
-    if (!/^https?:\/\//i.test(raw)) {
-        throw new Error(`Gateway cluster_url is not an HTTP(S) URL: ${raw}`);
+    if (!/^https:\/\//i.test(raw)) {
+        throw new Error(`Gateway cluster_url must use HTTPS: ${raw}`);
     }
     return raw;
 }
@@ -245,6 +261,7 @@ async function gatewayDeriveKey(
     logger.info('REST: POST /api/derived-key on gateway');
     const resp = await fetch(url, {
         method: 'POST',
+        redirect: 'error',
         headers: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
